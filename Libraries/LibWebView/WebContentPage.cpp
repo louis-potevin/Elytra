@@ -944,6 +944,17 @@ void WebContentPage::did_post_message_to_navigable(Web::HTML::CrossProcessId nav
     if (!endpoint)
         return;
 
+    // 8.1. If targetOrigin is not a single U+002A ASTERISK character (*) and targetWindow's associated Document's origin
+    //      is not same origin with targetOrigin, then return.
+    // NB: The process hosting targetWindow's document checks this again when the task runs. It is checked here too, with
+    //     the origin this process records for that document, so that a message meant for one origin never reaches the
+    //     process of another, which may have been compromised.
+    if (auto const* target_origin = posted_message.target_origin.get_pointer<URL::Origin>()) {
+        auto target = traversable().find(navigable_id);
+        if (!target.has_value() || !target->active_document().origin().is_same_origin(*target_origin))
+            return;
+    }
+
     // 8.2. Let origin be incumbentSettings's origin.
     // AD-HOC: For a window whose document this process no longer holds, which a same-origin document can still call
     //         into, the origin the posting process gives is taken if that process hosts a document of that origin.
