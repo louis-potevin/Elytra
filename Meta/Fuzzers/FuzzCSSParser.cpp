@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Utf16String.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/StyleSheetState.h>
@@ -26,6 +27,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, size_t size)
     AK::set_debug_enabled(false);
     initialize_once();
 
-    (void)Web::parse_css_stylesheet(Web::CSS::Parser::ParsingParams {}, { data, size });
+    // NB: Style sheets from the web reach the parser decoded, as UTF-16 that may hold replacement characters.
+    auto css = Utf16String::from_utf8_with_replacement_character({ data, size });
+    (void)Web::parse_css_stylesheet(Web::CSS::Parser::ParsingParams {}, css.utf16_view());
     return 0;
 }
