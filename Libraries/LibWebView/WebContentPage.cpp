@@ -1113,6 +1113,14 @@ void WebContentPage::did_create_child_frame(Web::HTML::CrossProcessId parent_fra
         return;
     }
 
+    // https://html.spec.whatwg.org/multipage/document-sequences.html#creating-a-new-browsing-context
+    // NB: The initial about:blank document takes its creator's origin, or an opaque origin when it is sandboxed. The
+    //     origin the process reports can be nothing else, or it could give itself the origin of any site.
+    if (!origin.is_opaque() && !origin.is_same_origin(container_document->origin())) {
+        client().did_misbehave("did_create_child_frame"sv, "initial document's origin is not its creator's"sv);
+        return;
+    }
+
     hosted_state.container.document_active_sandboxing_flag_set = container_document->active_sandboxing_flag_set();
     hosted_state.container.document_policy_container.embedder_policy = container_document->embedder_policy();
     hosted_state.container.document_permissions_policy = container_document->permissions_policy();
