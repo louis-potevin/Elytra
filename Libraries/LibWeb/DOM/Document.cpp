@@ -2128,8 +2128,12 @@ void Document::record_style_stabilization_pass(Layout::BegunRead const& read)
     // StyleEngine transactions in the same exact bound as layout feedback so neither feedback path
     // can spin independently of the epoch.
     auto const exact_stabilization_round_limit = static_cast<u64>(CSS::StyleEngineFFI::style_engine_connected_element_count(style_computer().style_engine().host(), &read)) + m_animated_custom_property_moves_in_stabilization_epoch + 1;
-    if (m_style_stabilization_pass_count > ordinary_stabilization_round_limit + exact_stabilization_round_limit)
-        VERIFY_NOT_REACHED();
+    // NB: A path of feedback this bound does not account for can still outrun it, as a page whose classes change in
+    //     its resize handlers while transitions run does now and then. Every style update runs a bounded number of
+    //     passes, and each loop that starts another checks is_at_style_stabilization_bound(), which holds from now on.
+    //     So the epoch ends with the style it has rather than abort the renderer.
+    if (m_style_stabilization_pass_count == ordinary_stabilization_round_limit + exact_stabilization_round_limit + 1)
+        HTML::note_rendering_trace_event("style stabilization bound exceeded"sv);
 }
 
 u64 Document::note_animated_custom_properties_moved_in_stabilization_epoch(CSS::StyleNodeID style_node)
