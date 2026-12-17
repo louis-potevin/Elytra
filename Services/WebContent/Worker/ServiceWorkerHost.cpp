@@ -867,7 +867,9 @@ void ServiceWorkerHost::settle_navigation_preload(NavigationPreload& preload, Na
             m_navigation_preloads.remove_first_matching([&](auto const& candidate) { return candidate.ptr() == &preload; });
             return;
         }
-        internal_response->set_body(Web::Fetch::Infrastructure::ResponseBody { reader.value()->channel(), {} });
+        // NB: The bytes are read through the body view's stream, which takes the channel, as for any response that
+        //     is handed to script. So cloning the response tees that stream.
+        internal_response->set_body(Web::Fetch::Infrastructure::ResponseBody { Web::Fetch::Infrastructure::ResponseBody::ReadThroughStream {}, {} });
         reader.value()->set_response(internal_response);
         body = Web::Fetch::Fetching::create_body_from_channel(Web::Streams::ReadableStream::create(*m_settings_object), nullptr, reader.value()->channel());
     }

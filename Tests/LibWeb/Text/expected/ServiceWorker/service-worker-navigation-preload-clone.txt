@@ -1,0 +1,2 @@
+A navigation whose worker clones preloadResponse shows: original: From the network, clone: From the network
+unregister(): true
