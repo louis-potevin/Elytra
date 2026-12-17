@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<!-- A selected option holding a selectedcontent, cloned into the enabled selectedcontent of its select, used to clone
+     itself into it again without end. -->
+<select><button><selectedcontent></selectedcontent></button><option selected>x<selectedcontent></selectedcontent></option></select>
+<select><button><selectedcontent></selectedcontent></button><option id="option" selected>x</option></select>
+<script>
+    option.appendChild(document.createElement("selectedcontent"));
+</script>

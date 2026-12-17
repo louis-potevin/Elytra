@@ -70,6 +70,7 @@ pub(crate) fn post_connection_steps(main_thread: &mut MainThread<'_>, selectedco
     set_disabled(selectedcontent, false);
 
     // 4. For each ancestor of selectedcontent's ancestors, in reverse tree order:
+    let mut has_selectedcontent_ancestor = false;
     let mut ancestor = selectedcontent.parent();
     while let Some(current) = ancestor {
         match current.class_id() {
@@ -86,8 +87,12 @@ pub(crate) fn post_connection_steps(main_thread: &mut MainThread<'_>, selectedco
             }
             // 2. If ancestor is an option element or a selectedcontent element, then set selectedcontent's disabled
             //    state to true.
-            NodeClassId::HTMLOptionElement | NodeClassId::HTMLSelectedContentElement => {
+            NodeClassId::HTMLOptionElement => {
                 set_disabled(selectedcontent, true);
+            }
+            NodeClassId::HTMLSelectedContentElement => {
+                set_disabled(selectedcontent, true);
+                has_selectedcontent_ancestor = true;
             }
             _ => {}
         }
@@ -99,6 +104,14 @@ pub(crate) fn post_connection_steps(main_thread: &mut MainThread<'_>, selectedco
         return;
     };
     if has_multiple(main_thread, nearest_select_ancestor) {
+        return;
+    }
+
+    // AD-HOC: A selectedcontent inside another one is disabled, and is connected when an option holding a
+    //         selectedcontent is cloned into the enabled selectedcontent of its select. Updating that select clones
+    //         the option into it again, which connects another such selectedcontent, without end. The update cannot
+    //         make a disabled selectedcontent in a selectedcontent show the option, so do not run it.
+    if has_selectedcontent_ancestor {
         return;
     }
 
