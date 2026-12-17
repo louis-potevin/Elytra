@@ -1168,7 +1168,11 @@ pub(super) fn can_describe_run(
     // pass; scroll compensation compares chains that converge at the run root; and
     // anchor-size() resolves to None today, so inset properties are the only anchor
     // dependency a run can have.
-    !node_facts::has_flag(NodeFacts::new(pass, box_).data(), NodeFlag::InsetsUseAnchorFunctions)
+    // NB: An anchor() in the insets of a box that is not absolutely positioned resolves to its fallback, so the layout
+    //     of such a box does not depend on any anchor. Bypassing the cache for it made nested multicol containers that
+    //     balance their columns lay out their contents again at every level, in time exponential in their depth.
+    let facts = NodeFacts::new(pass, box_);
+    !(facts.is_absolutely_positioned() && node_facts::has_flag(facts.data(), NodeFlag::InsetsUseAnchorFunctions))
 }
 
 #[cfg(test)]

@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<!-- Nested multicol containers whose insets use anchor() but that are not absolutely positioned, so that the anchor()
+     resolves to its fallback. They used to bypass the layout cache, and balancing the columns at every level laid out
+     the levels below again, in time exponential in the depth. -->
+<style>
+    div { columns: 2; position: relative; top: anchor(--a bottom) }
+    span { display: block; columns: 2; float: left; top: anchor(--a bottom) }
+</style>
+<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>hello world</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+<span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span><span>hello world</span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>
