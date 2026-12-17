@@ -314,27 +314,38 @@ impl LineBoxData {
         {
             return;
         }
+        // NB: A fragment can lie before the first visible one in the paragraph, as the end edge of an inline box does
+        //     when the box holds collapsed whitespace, so the line's range in the paragraph starts at the earliest of
+        //     them. A fragment of another paragraph has no place in this one's order, and is placed as a fragment
+        //     without a position is, next to its logical neighbor.
+        let position_of = |fragment: &line_box_fragment::LineBoxFragmentData| {
+            fragment
+                .bidi_position
+                .filter(|position| position.paragraph == first.paragraph)
+        };
+        let start = self
+            .visible_fragments()
+            .filter_map(|fragment| position_of(fragment).map(|position| position.offset))
+            .min()
+            .unwrap();
         let end = self
             .visible_fragments()
             .filter_map(|fragment| {
-                let position = fragment.bidi_position?;
-                debug_assert_eq!(position.paragraph, first.paragraph);
+                let position = position_of(fragment)?;
                 Some(position.offset + fragment.length_in_code_units.max(1))
             })
             .max()
             .unwrap();
-        let (indices, trailing_whitespace_start) = paragraph.visual_indices(first.offset..end);
+        let (indices, trailing_whitespace_start) = paragraph.visual_indices(start..end);
         for fragment in &mut self.fragments {
             if fragment.length_in_code_units != 0
                 && !fragment.is_fully_truncated
-                && fragment
-                    .bidi_position
-                    .is_some_and(|position| position.offset >= trailing_whitespace_start)
+                && position_of(fragment).is_some_and(|position| position.offset >= trailing_whitespace_start)
             {
                 fragment.set_bidi_whitespace_direction(bidi::direction_of_level(paragraph.base_level));
             }
         }
-        let visual_index = |position: bidi::Position| i64::from(indices[position.offset - first.offset]) * 2;
+        let visual_index = |position: bidi::Position| i64::from(indices[position.offset - start]) * 2;
         let level_at = |position: bidi::Position| {
             if position.offset >= trailing_whitespace_start {
                 paragraph.base_level
@@ -354,7 +365,7 @@ impl LineBoxData {
             .enumerate()
             .filter(|(_, fragment)| !fragment.is_fully_truncated)
             .map(|(index, fragment)| {
-                let position = fragment.bidi_position;
+                let position = position_of(fragment);
                 let (key, reversed) = if fragment.is_block_ellipsis {
                     if self.direction == direction::RTL {
                         (i64::MIN, true)
