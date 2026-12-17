@@ -4768,6 +4768,8 @@ impl<'pass> BlockFormattingContext<'pass> {
         } else {
             return;
         };
+        // NB: The cell's height can have saturated, which is not a definite available size.
+        let basis = clamp_to_max_dimension_value(basis);
         input.containing_block_constraints.percentage_basis_block_size = Some(basis);
         input.available_space.block_size = AvailableSize::definite(basis);
     }
