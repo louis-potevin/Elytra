@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // Transitions that an update callback starts, and so skips one after the other, join the update callback queue while
+    // it is being flushed. Each of them must still have its update callback called.
+    asyncTest(async (done) => {
+        const count = 50;
+        let called = 0;
+        const innerTransitions = [];
+        const outer = document.startViewTransition(() => {
+            for (let i = 0; i < count; ++i)
+                innerTransitions.push(document.startViewTransition(() => { ++called; }));
+        });
+        await outer.updateCallbackDone;
+        const skipped = innerTransitions.slice(0, -1);
+        const result = await Promise.race([
+            Promise.allSettled(skipped.map(transition => transition.updateCallbackDone)).then(() => "settled"),
+            new Promise(resolve => setTimeout(() => resolve("never settled"), 1500)),
+        ]);
+        println(`skipped transitions: ${result}`);
+        println(`update callbacks of skipped transitions called: ${called >= skipped.length}`);
+        done();
+    });
+</script>

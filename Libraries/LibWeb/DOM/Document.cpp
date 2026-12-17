@@ -9958,7 +9958,10 @@ void Document::flush_the_update_callback_queue()
     // To flush the update callback queue given a Document document:
 
     // 1. For each transition in document’s update callback queue, call the update callback given transition.
-    for (auto& transition : m_update_callback_queue) {
+    // NB: An update callback can start view transitions, and skipping one of them appends it to the queue, which can
+    //     reallocate it. So the queue is walked by index, and the transitions appended meanwhile are called too.
+    for (size_t i = 0; i < m_update_callback_queue.size(); ++i) {
+        GC::Ref transition = *m_update_callback_queue[i];
         transition->call_the_update_callback();
     }
 
