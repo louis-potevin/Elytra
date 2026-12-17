@@ -136,6 +136,11 @@ void ViewTransition::setup_view_transition()
     //         (see https://github.com/w3c/csswg-drafts/issues/11986 )
     document.flush_the_update_callback_queue();
 
+    // AD-HOC: An update callback the flush called can start another view transition, which skips this one. Going on
+    //         would suppress rendering for a transition that is done, which nothing would ever stop suppressing.
+    if (m_phase == Phase::Done)
+        return;
+
     // 3. Capture the old state for transition.
     auto result = capture_the_old_state();
     //    If failure is returned,

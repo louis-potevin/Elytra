@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // Setting up a view transition flushes the update callback queue. A callback there that starts another view
+    // transition skips the one being set up, which used to go on suppressing rendering for good.
+    asyncTest(done => {
+        const first = document.startViewTransition(() => {
+            document.startViewTransition();
+        });
+        // Skipping the first transition queues its update callback, which the setup of the second one flushes.
+        const second = document.startViewTransition(() => {
+            document.startViewTransition();
+        });
+        first.ready.catch(() => {});
+        second.ready.catch(() => {});
+        let frames = 0;
+        const tick = () => {
+            if (++frames === 3) {
+                println("rendering goes on: true");
+                done();
+                return;
+            }
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+    });
+</script>
