@@ -285,15 +285,14 @@ impl<'pass> AbsposEngine<'pass> {
         if from_space == to_space || from_space.is_invalid() || to_space.is_invalid() {
             return FfiCssPixelPoint::default();
         }
-        let mut merge_point = from_space;
-        while merge_point != to_space && !self.pass.is_ancestor(merge_point, to_space, self.state.root()) {
-            merge_point = self.placement_containing_block(merge_point);
-            assert!(!merge_point.is_invalid());
-        }
-        let offset_relative_to_merge_point = |descendant: Node| {
+        // NB: The spaces meet where their chains of placement containing blocks do, which is not always at a box-tree
+        //     ancestor of both: the chain of a box in a table row can pass over the row, for one.
+        let offsets_along_chain = |space: Node| {
+            let mut offsets = Vec::new();
             let mut offset = FfiCssPixelPoint::default();
-            let mut current = descendant;
-            while current != merge_point {
+            let mut current = space;
+            while !current.is_invalid() {
+                offsets.push((current, offset));
                 let content_offset = self
                     .placement_of(current)
                     .map_or(FfiCssPixelPoint::default(), |placement| {
@@ -301,14 +300,17 @@ impl<'pass> AbsposEngine<'pass> {
                     });
                 offset = formatting_context::point_add(offset, content_offset);
                 current = self.placement_containing_block(current);
-                assert!(!current.is_invalid());
             }
-            offset
+            offsets
         };
-        formatting_context::point_sub(
-            offset_relative_to_merge_point(from_space),
-            offset_relative_to_merge_point(to_space),
-        )
+        let to_chain = offsets_along_chain(to_space);
+        for (from_box, from_offset) in offsets_along_chain(from_space) {
+            if let Some((_, to_offset)) = to_chain.iter().find(|(to_box, _)| *to_box == from_box) {
+                return formatting_context::point_sub(from_offset, *to_offset);
+            }
+        }
+        // NB: Spaces whose chains never meet have no translation between them that this run knows of.
+        FfiCssPixelPoint::default()
     }
 
     /// The fragments of the run this engine lays out boxes in, where its placements are kept.

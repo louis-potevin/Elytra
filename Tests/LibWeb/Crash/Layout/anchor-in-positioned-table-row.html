@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<!-- A positioned table row holding an anchor and a box positioned against it. The chain of containing blocks of one of
+     them passes over the row, where their translation used to look for them to meet. -->
+<div style="position: relative; display: table-row">
+    <div style="anchor-name: --a; position: absolute"></div>
+    <div style="position: absolute; top: anchor(--a bottom); position-anchor: --a"></div>
+</div>
+<div style="translate: 10px; display: table-row">
+    <div style="anchor-name: --b; position: fixed; display: table-row"></div>
+    <div style="position: fixed; display: table-row; top: anchor(--b bottom); position-anchor: --b"></div>
+</div>
