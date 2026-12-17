@@ -1259,6 +1259,7 @@ impl<'q> DomQuery<'q> {
                     scope_root_instance: unsafe { optional_node(query.scope.0, main_thread) },
                     ..SelectorBindings::default()
                 },
+                nested_walks: Default::default(),
             },
         }
     }

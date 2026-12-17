@@ -2112,6 +2112,7 @@ impl Projection {
         SelectorEvaluator {
             subject: self.subject_on(side),
             bindings: SelectorBindings::default(),
+            nested_walks: Default::default(),
         }
     }
 }

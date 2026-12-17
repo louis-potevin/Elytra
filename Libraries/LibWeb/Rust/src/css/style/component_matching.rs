@@ -408,6 +408,22 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
 
     /// Whether `node` matches any selector of `list`.
     fn matches_any(&mut self, list: SelectorListView<'_>, node: S::Node, context: MatchContext<'_>) -> Answer<S> {
+        self.nested_walks.depth += 1;
+        let answer = self.matches_any_in_list(list, node, context);
+        self.nested_walks.depth -= 1;
+        // NB: What the walks found holds while the selector is matched, of which the outermost list is part.
+        if self.nested_walks.depth == 0 && !self.nested_walks.answers.is_empty() {
+            self.nested_walks.answers.clear();
+        }
+        answer
+    }
+
+    fn matches_any_in_list(
+        &mut self,
+        list: SelectorListView<'_>,
+        node: S::Node,
+        context: MatchContext<'_>,
+    ) -> Answer<S> {
         let context = MatchContext {
             logical_subject: true,
             ..context
@@ -650,10 +666,44 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
             true => self.remembered_walk(left_compounds, leading),
             false => None,
         };
+        // A walk from a selector in a list nested in another runs again along each path that reaches it, which is
+        // remembered for the selector being matched where the subject remembers nothing. A list directly in the
+        // selector runs its walks once for each element the selector's own walks reach, as the selector does.
+        let nested = match left_compounds {
+            Some(left)
+                if remembered.is_none()
+                    && self.nested_walks.depth >= 2
+                    && leading.is_none()
+                    && self.bindings.relative_anchor.is_none()
+                    && !self.bindings.matching_host_argument =>
+            {
+                Some(left.key())
+            }
+            _ => None,
+        };
+        let nested_key = |bindings: &super::selector_evaluation::SelectorBindings<S::Node>, key, node| {
+            (
+                key,
+                node,
+                bindings.scope_shadow_root,
+                bindings.scope_root_instance,
+                bindings.matching_relative_argument,
+            )
+        };
         let mut passed: SmallVec<[S::Node; 16]> = SmallVec::new();
         let mut found = Walk::NotMatchedGlobally;
         let mut ancestor = self.parent_in_walk(node);
         while let Some(current) = ancestor {
+            if let Some(key) = nested {
+                if let Some(&answer) = self.nested_walks.answers.get(&nested_key(&self.bindings, key, current)) {
+                    found = match answer {
+                        true => Walk::Matched,
+                        false => Walk::NotMatchedGlobally,
+                    };
+                    break;
+                }
+                passed.push(current);
+            }
             if let Some(answers) = remembered {
                 if let Some(answer) = self.subject.walk_answer(answers, current) {
                     found = match answer {
@@ -676,6 +726,12 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
         if let Some(answers) = remembered {
             self.subject
                 .record_walk_answers(answers, &passed, found == Walk::Matched);
+        }
+        if let Some(key) = nested {
+            for &node in &passed {
+                let key = nested_key(&self.bindings, key, node);
+                self.nested_walks.answers.insert(key, found == Walk::Matched);
+            }
         }
         Ok(found)
     }

@@ -93,7 +93,7 @@ pub(crate) fn walk_relative_axis<T: SelectorTree>(
 /// plus the shadow root of the tree whose selectors are evaluated: that is where a combinator walking
 /// up out of a shadow tree arrives, and the evaluator never asks a shadow root for a fact.
 pub(crate) trait SelectorTree: Copy {
-    type Node: Copy + Eq;
+    type Node: Copy + Eq + std::hash::Hash;
 
     fn parent(self, node: Self::Node) -> Option<Self::Node>;
     fn previous_sibling(self, node: Self::Node) -> Option<Self::Node>;
@@ -208,7 +208,7 @@ pub(crate) enum StructuralRead {
 /// asks every test of. Names are process atoms. A subject answers what its
 /// storage holds, and nothing else: which name, case or namespace a test compares is decided here.
 pub(crate) trait SelectorSubject {
-    type Node: Copy + Eq;
+    type Node: Copy + Eq + std::hash::Hash;
     type Tree: SelectorTree<Node = Self::Node>;
     type Row: Copy;
     type Attribute: Copy;
@@ -402,4 +402,27 @@ impl<N> Default for SelectorBindings<N> {
 pub(crate) struct SelectorEvaluator<S: SelectorSubject> {
     pub(crate) subject: S,
     pub(crate) bindings: SelectorBindings<S::Node>,
+    pub(crate) nested_walks: NestedWalks<S::Node>,
+}
+
+/// What walks up from compounds of selectors nested in selector lists found, while a selector is matched.
+///
+/// A list nested in another, as a nested rule's `&` names its parent rule's selectors, whose own `&` names the
+/// grandparent's, has each of its selectors walk up from each element the walks of the outer list reach: the same
+/// walks run along many paths, which takes exponential time in the depth where the subject remembers none of them.
+pub(crate) struct NestedWalks<N> {
+    /// How many selector lists deep the evaluation is.
+    pub(super) depth: u32,
+    /// Whether some element at or above the one keyed, under the bindings keyed, matches the compound keyed and what
+    /// is left of it.
+    pub(super) answers: crate::fast_hash::FastMap<(SelectorKey, N, Option<N>, Option<N>, bool), bool>,
+}
+
+impl<N> Default for NestedWalks<N> {
+    fn default() -> Self {
+        Self {
+            depth: 0,
+            answers: crate::fast_hash::FastMap::default(),
+        }
+    }
 }

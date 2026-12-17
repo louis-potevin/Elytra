@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- A selector list nested in another walks up from each element the outer one's walks reach, which reach the same
+     ancestors along exponentially many paths in the depth. Matching must not take as long. -->
+<body>
+<script>
+    let parent = document.body;
+    for (let depth = 0; depth < 40; ++depth)
+        parent = parent.appendChild(document.createElement(depth % 2 ? "b" : "a"));
+    parent.appendChild(document.createElement("i"));
+
+    let css = "";
+    for (let depth = 0; depth < 32; ++depth)
+        css += "a, b { & * { ";
+    const style = document.createElement("style");
+    style.textContent = css + "color: red";
+    document.head.appendChild(style);
+    for (const element of document.querySelectorAll("*"))
+        getComputedStyle(element).color;
+
+    let selector = ":is(a, b)";
+    for (let depth = 0; depth < 40; ++depth)
+        selector = `:is(${selector}) :is(a, b)`;
+    document.querySelectorAll(selector);
+    parent.matches(selector);
+</script>
