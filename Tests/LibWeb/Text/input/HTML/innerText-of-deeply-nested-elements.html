@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A script can nest elements deeper than the call stack allows recursing once for each of them.
+    test(() => {
+        for (const depth of [3, 100, 100000]) {
+            const root = document.createElement("div");
+            document.body.appendChild(root);
+            let node = root;
+            for (let i = 0; i < depth; ++i)
+                node = node.appendChild(document.createElement("div"));
+            node.textContent = "leaf";
+            const text = root.innerText;
+            println(depth <= 100 ? `${depth}: ${JSON.stringify(text)}` : `${depth}: done`);
+            root.remove();
+        }
+    });
+</script>

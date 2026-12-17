@@ -533,29 +533,84 @@ fn rendered_text_collection_steps(
     node: NodeRef,
     items: &mut Vec<RenderedTextItem>,
 ) {
-    let start = items.len();
-    let rendered_box = hooks::rendered_text_box(main_thread, read, node);
-    let has = |flag: u16| rendered_box.flags & flag != 0;
-    if node.class_id() == NodeClassId::HTMLSelectElement && has(RENDERED_TEXT_BOX_HAS_LAYOUT_NODE) {
-        if has(RENDERED_TEXT_BOX_VISIBLE) && !has(RENDERED_TEXT_BOX_CONTENT_VISIBILITY_HIDDEN) {
-            if has(RENDERED_TEXT_BOX_ATOMIC_INLINE) {
-                items.push(RenderedTextItem::AtomicInlineStart);
-            }
-            collect_select_rendered_text(main_thread, node, items, false);
-            if has(RENDERED_TEXT_BOX_ATOMIC_INLINE) {
-                items.push(RenderedTextItem::AtomicInlineEnd);
-            }
-        }
-        return;
+    // NB: The steps recurse into the children of a node, but a script can nest nodes deeper than the stack allows. So
+    //     the tree is walked with a stack of the nodes whose children are being collected, and each node's own steps
+    //     run as its children are done. The steps run no script, so the tree does not change meanwhile.
+    struct PendingNode {
+        node: NodeRef,
+        start: usize,
+        rendered_box: hooks::RenderedTextBox,
     }
+    let mut pending: Vec<PendingNode> = Vec::new();
+    let mut next = Some(node);
+    loop {
+        if let Some(current) = next {
+            let start = items.len();
+            let rendered_box = hooks::rendered_text_box(main_thread, read, current);
+            if collect_select_rendered_text_of_node(main_thread, current, &rendered_box, items) {
+                if pending.is_empty() {
+                    return;
+                }
+                next = current.next_sibling();
+                continue;
+            }
 
-    // 1. Let items be the result of running the rendered text collection steps with each child node of node in tree
-    //    order, and then concatenating the results to a single list.
-    let mut child = node.first_child();
-    while let Some(current) = child {
-        rendered_text_collection_steps(main_thread, read, current, items);
-        child = current.next_sibling();
+            // 1. Let items be the result of running the rendered text collection steps with each child node of node in
+            //    tree order, and then concatenating the results to a single list.
+            pending.push(PendingNode {
+                node: current,
+                start,
+                rendered_box,
+            });
+            next = current.first_child();
+            continue;
+        }
+
+        let Some(done) = pending.pop() else {
+            return;
+        };
+        finish_rendered_text_collection_steps(main_thread, done.node, done.start, done.rendered_box, items);
+        if pending.is_empty() {
+            return;
+        }
+        next = done.node.next_sibling();
     }
+}
+
+/// The rendered text collection steps of a select element, whose box only holds those of its options. Returns false
+/// for any other node.
+fn collect_select_rendered_text_of_node(
+    main_thread: &mut MainThread<'_>,
+    node: NodeRef,
+    rendered_box: &hooks::RenderedTextBox,
+    items: &mut Vec<RenderedTextItem>,
+) -> bool {
+    let has = |flag: u16| rendered_box.flags & flag != 0;
+    if node.class_id() != NodeClassId::HTMLSelectElement || !has(RENDERED_TEXT_BOX_HAS_LAYOUT_NODE) {
+        return false;
+    }
+    if has(RENDERED_TEXT_BOX_VISIBLE) && !has(RENDERED_TEXT_BOX_CONTENT_VISIBILITY_HIDDEN) {
+        if has(RENDERED_TEXT_BOX_ATOMIC_INLINE) {
+            items.push(RenderedTextItem::AtomicInlineStart);
+        }
+        collect_select_rendered_text(main_thread, node, items, false);
+        if has(RENDERED_TEXT_BOX_ATOMIC_INLINE) {
+            items.push(RenderedTextItem::AtomicInlineEnd);
+        }
+    }
+    true
+}
+
+/// Steps 2 to 10 of the rendered text collection steps for `node`, once the items of its children follow `start` in
+/// `items`.
+fn finish_rendered_text_collection_steps(
+    main_thread: &mut MainThread<'_>,
+    node: NodeRef,
+    start: usize,
+    rendered_box: hooks::RenderedTextBox,
+    items: &mut Vec<RenderedTextItem>,
+) {
+    let has = |flag: u16| rendered_box.flags & flag != 0;
 
     // NOTE: Steps are re-ordered here a bit.
 
