@@ -2131,9 +2131,15 @@ impl<'context> InlineFormattingContext<'context> {
     }
 
     fn inline_size_of_block_container_holding_lines(&self) -> CssPixels {
+        // NB: The contents of a box sized to fit its content, as a select with display: ruby is, are laid out in a
+        //     definite available inline size with no percentage basis, which the lines fill.
         self.input
             .containing_block_constraints
             .percentage_basis_inline_size
+            .or(match self.input.available_space.inline_size {
+                AvailableSize::Definite(inline_size) => Some(inline_size),
+                _ => None,
+            })
             .expect("lines are laid out in a block container of definite inline size")
     }
 
