@@ -3178,7 +3178,14 @@ void scroll_a_target_into_view(Layout::BegunRead const& read, ScrollIntoViewTarg
             });
     };
 
-    auto get_target_bounding_border_box = [](ScrollIntoViewTarget current_target) {
+    auto get_target_bounding_border_box = [&](ScrollIntoViewTarget current_target) {
+        // NB: A read of the target's geometry relays out the boxes with position options where a box scrolled since
+        //     the last layout update, which a scroll of an earlier iteration may have done. Bring layout up to date
+        //     for the read here, so that it does not leave layout out of date for the layout nodes read after it.
+        auto& target_node = current_target.visit(
+            [](Element* element) -> Node& { return *element; },
+            [](AbstractRange* range) -> Node& { return *range->start_container(); });
+        target_document(current_target).update_layout_if_needed_for_node(target_node, UpdateLayoutReason::ElementScrollIntoView);
         return current_target.visit(
             [](Element* element) {
                 CSSPixelRect rect;
