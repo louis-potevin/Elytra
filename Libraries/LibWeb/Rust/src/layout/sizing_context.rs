@@ -2681,8 +2681,10 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
                 })
                 .flatten();
 
+        // NB: The inline size can have saturated, which the box's own inline size is clamped from, and which is not a
+        //     definite available size.
         let inline_definite_space = AvailableSpace {
-            inline_size: AvailableSize::definite(resolution.content_inline_size),
+            inline_size: AvailableSize::definite(sized_cells.cells.content_inline_size()),
             block_size: AvailableSize::Indefinite,
         };
         self.resolve_used_block_size_if_not_treated_as_auto(sized_cells, inline_definite_space, constraints);
