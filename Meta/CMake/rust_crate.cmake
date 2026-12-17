@@ -22,6 +22,16 @@ if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPIL
         list(APPEND RUSTC_TARGET_FLAGS -Clinker-features=-lld)
     endif()
 endif()
+# libFuzzer is guided by the coverage of the code that an input runs, and much of the code that the fuzzers run is Rust.
+if (ENABLE_FUZZERS_LIBFUZZER)
+    list(APPEND RUSTC_TARGET_FLAGS
+        -Cpasses=sancov-module
+        -Cllvm-args=-sanitizer-coverage-level=4
+        -Cllvm-args=-sanitizer-coverage-inline-8bit-counters
+        -Cllvm-args=-sanitizer-coverage-pc-table
+        -Cllvm-args=-sanitizer-coverage-trace-compares
+    )
+endif()
 list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_TARGET_FLAGS)
 
 # import_rust_crate(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name [PANIC_UNWIND] [NO_DEFAULT_FEATURES]
