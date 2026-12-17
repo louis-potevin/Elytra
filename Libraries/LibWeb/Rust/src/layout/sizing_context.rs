@@ -4964,13 +4964,26 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         let value = preferred_size.to_px(basis);
         let style = self.style(node);
         if style.box_sizing() == box_sizing::BORDER_BOX {
-            let metrics = sized.metrics();
+            // NB: Limits transferred through an aspect ratio are converted for a box whose caller may not hold its
+            //     metrics yet, whose padding is resolved from its style then, against the same basis.
+            let (padding_left, padding_right) = match sized.metrics_if_held() {
+                Some(metrics) => (metrics.padding_left(), metrics.padding_right()),
+                None => {
+                    let containing_block_inline_size = constraints
+                        .percentage_basis_inline_size
+                        .unwrap_or_else(|| available.to_px_or_zero());
+                    (
+                        style.padding_left().to_px(containing_block_inline_size),
+                        style.padding_right().to_px(containing_block_inline_size),
+                    )
+                }
+            };
             return formatting_context::subtract_border_box_adjustment(
                 value,
                 style.border_left_width(),
-                metrics.padding_left(),
+                padding_left,
                 style.border_right_width(),
-                metrics.padding_right(),
+                padding_right,
             );
         }
         value
