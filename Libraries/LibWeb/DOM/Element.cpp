@@ -3100,8 +3100,10 @@ static CSSPixelPoint determine_the_scroll_into_view_position(Layout::BegunRead c
         .inline_axis_is_reversed = (direction == CSS::Direction::Rtl) != (writing_mode == CSS::WritingMode::SidewaysLr),
         .scroll_only_if_needed = scroll_mode == ScrollIntoViewMode::IfNeeded,
     };
-    if (target.has<Element*>()) {
-        auto const& scroll_margin = target.get<Element*>()->computed_style()->scroll_margin();
+    // NB: An element whose style is not computed has no scroll margin to apply.
+    auto target_style = target.has<Element*>() ? target.get<Element*>()->computed_style() : CSS::ComputedStyleRecordView {};
+    if (target_style) {
+        auto const& scroll_margin = target_style->scroll_margin();
         auto to_px = [](CSS::ComputedValuesFFI::ComputedLengthPercentageOrAuto const& side) {
             return side.is_auto ? 0 : CSS::LengthPercentage::view(side.value).to_px(CSSPixels { 0 }).raw_value();
         };
