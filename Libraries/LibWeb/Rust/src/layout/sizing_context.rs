@@ -3043,12 +3043,15 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         if self.facts(sized.node).is_replaced_box() {
             return Self::intrinsic_inline_sizing_space_from_containing_block(constraints);
         }
-        sized
-            .metrics()
-            .available_inner_space_or_constraints_from(AvailableSpace {
-                inline_size: AvailableSize::MaxContent,
-                block_size: AvailableSize::Indefinite,
-            })
+        let intrinsic_sizing_space = AvailableSpace {
+            inline_size: AvailableSize::MaxContent,
+            block_size: AvailableSize::Indefinite,
+        };
+        // NB: A table caption is measured without metrics its caller holds, and so with no inner space of its own.
+        match sized.metrics_if_held() {
+            Some(metrics) => metrics.available_inner_space_or_constraints_from(intrinsic_sizing_space),
+            None => intrinsic_sizing_space,
+        }
     }
 
     /// Whether the min-content and max-content inline sizes of a box are both its block size transferred through its

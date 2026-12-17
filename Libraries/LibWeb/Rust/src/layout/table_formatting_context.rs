@@ -1888,13 +1888,24 @@ impl<'pass> TableFormattingContext<'pass> {
     }
 
     fn calculate_min_content_inline_size_of_caption(&self, caption: Node) -> CssPixels {
+        let cells = self.cells_of_caption_to_measure(caption);
         self.sizing()
-            .calculate_min_content_inline_size(sizing_context::SizedBox::unheld(caption), self.participant_constraints)
+            .calculate_min_content_inline_size(sizing_context::SizedBox::new(caption, &cells), self.participant_constraints)
     }
 
     fn calculate_max_content_inline_size_of_caption(&self, caption: Node) -> CssPixels {
+        let cells = self.cells_of_caption_to_measure(caption);
         self.sizing()
-            .calculate_max_content_inline_size(sizing_context::SizedBox::unheld(caption), self.participant_constraints)
+            .calculate_max_content_inline_size(sizing_context::SizedBox::new(caption, &cells), self.participant_constraints)
+    }
+
+    /// The cells a caption is measured in, before the table is sized: the sizes and sides its style gives it, and no
+    /// inline size yet, as for any box whose content is measured. Sizing through its preferred aspect ratio reads them.
+    fn cells_of_caption_to_measure(&self, caption: Node) -> Cell<used_values::RootInputCells> {
+        let mut cells = used_values::cells_before_sizing(&self.run.pass, caption, self.participant_constraints);
+        cells.resolve_box_model(&self.style(caption), self.participant_constraints.inline_basis());
+        cells.has_definite_inline_size = false;
+        Cell::new(cells)
     }
 
     /// The box of the cell at `cell_index`, sized in the cells this table keeps of it.
