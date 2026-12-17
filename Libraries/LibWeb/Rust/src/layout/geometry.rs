@@ -303,9 +303,10 @@ pub enum AvailableSize {
 }
 
 impl AvailableSize {
+    /// A definite available size of `value`. A size that saturated, as sizes that content makes huge do, is clamped to
+    /// the largest dimension, as it is wherever a box's own size is set.
     pub fn definite(value: CssPixels) -> Self {
-        assert!(!matches!(value.raw_value(), i32::MIN | i32::MAX));
-        Self::Definite(value)
+        Self::Definite(clamp_to_max_dimension_value(value))
     }
 
     pub(crate) fn is_intrinsic_sizing_constraint(self) -> bool {
