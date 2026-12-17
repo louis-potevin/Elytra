@@ -2589,3 +2589,351 @@ fn a_put_refused_for_quota_stays_absent_after_a_restart() {
     assert_eq!(harness.get(client, 1, "store", number(2.0)), None);
     assert_eq!(harness.get(client, 1, "store", number(3.0)), Some(value(b"committed")));
 }
+
+/// Requests from a process that doesn't follow the protocol, as a compromised one may send. The backend runs in the UI
+/// process, where a panic takes the whole browser down, so it must turn them all away without one.
+mod hostile_requests {
+    use super::*;
+
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+
+        fn chance(&mut self, one_in: u64) -> bool {
+            self.below(one_in) == 0
+        }
+    }
+
+    /// The identifiers the backend handed out, so that requests mostly name ones it knows.
+    #[derive(Default)]
+    struct Seen {
+        connections: Vec<ConnectionId>,
+        transactions: Vec<TransactionId>,
+        requests: Vec<RequestId>,
+        cursors: Vec<CursorId>,
+    }
+
+    impl Seen {
+        fn learn(&mut self, events: &[(ClientId, Event)]) {
+            for (_, event) in events {
+                match event {
+                    Event::UpgradeNeeded {
+                        request,
+                        connection,
+                        transaction,
+                        ..
+                    } => {
+                        self.requests.push(*request);
+                        self.connections.push(*connection);
+                        self.transactions.push(*transaction);
+                    }
+                    Event::OpenSucceeded { request, connection, .. } => {
+                        self.requests.push(*request);
+                        self.connections.push(*connection);
+                    }
+                    Event::Blocked { request, .. } => self.requests.push(*request),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Mostly the identifier handed out last, as a well-behaved agent would name, and otherwise any.
+    fn pick(random: &mut Random, known: &[u64]) -> u64 {
+        if known.is_empty() || random.chance(8) {
+            return random.below(8);
+        }
+        if random.chance(4) {
+            return known[random.below(known.len() as u64) as usize];
+        }
+        known[known.len() - 1]
+    }
+
+    fn any_name(random: &mut Random) -> Name {
+        if random.chance(8) {
+            return name(["c", ""][random.below(2) as usize]);
+        }
+        name(["a", "b"][random.below(2) as usize])
+    }
+
+    fn any_key(random: &mut Random) -> Key {
+        match random.below(5) {
+            0 => number(random.below(4) as f64),
+            1 => string(["x", "y", ""][random.below(3) as usize]),
+            2 => Key::create_binary(store::GENERATED_KEY_PLACEHOLDER.to_vec()).as_ref().clone(),
+            3 => Key::create_array(vec![Key::create_number(1.0), Key::create_string(ak::Utf16String::from_utf8("z"))])
+                .as_ref()
+                .clone(),
+            _ => Key::create_array(Vec::new()).as_ref().clone(),
+        }
+    }
+
+    fn any_optional_key(random: &mut Random) -> Option<Key> {
+        if random.chance(2) { None } else { Some(any_key(random)) }
+    }
+
+    fn any_range(random: &mut Random) -> KeyRange {
+        KeyRange {
+            lower: any_optional_key(random),
+            upper: any_optional_key(random),
+            lower_open: random.chance(2),
+            upper_open: random.chance(2),
+        }
+    }
+
+    fn any_source(random: &mut Random) -> Source {
+        if random.chance(2) {
+            Source::ObjectStore(any_name(random))
+        } else {
+            Source::Index {
+                store: any_name(random),
+                index: any_name(random),
+            }
+        }
+    }
+
+    fn any_key_path(random: &mut Random) -> KeyPath {
+        if random.chance(3) {
+            KeyPath::Sequence((0..random.below(3)).map(|_| any_name(random)).collect())
+        } else {
+            KeyPath::String(any_name(random))
+        }
+    }
+
+    fn any_direction(random: &mut Random) -> Direction {
+        [Direction::Next, Direction::NextUnique, Direction::Prev, Direction::PrevUnique][random.below(4) as usize]
+    }
+
+    fn any_mode(random: &mut Random) -> Mode {
+        [Mode::ReadOnly, Mode::ReadWrite, Mode::VersionChange][random.below(3) as usize]
+    }
+
+    fn any_operation(random: &mut Random, seen: &mut Seen) -> Operation {
+        match random.below(17) {
+            0 => Operation::Put {
+                store: any_name(random),
+                value: vec![random.below(256) as u8; random.below(4) as usize],
+                key: any_optional_key(random),
+                index_keys: (0..random.below(3))
+                    .map(|_| store::NamedIndexKeys {
+                        index: any_name(random),
+                        keys: IndexKeys::Keys((0..random.below(3)).map(|_| any_key(random)).collect()),
+                    })
+                    .collect(),
+                no_overwrite: random.chance(2),
+            },
+            1 => Operation::Get {
+                source: any_source(random),
+                range: any_range(random),
+            },
+            2 => Operation::GetKey {
+                source: any_source(random),
+                range: any_range(random),
+            },
+            3 => Operation::GetAll {
+                source: any_source(random),
+                range: any_range(random),
+                count: if random.chance(2) { None } else { Some(random.below(3) as u32) },
+                direction: any_direction(random),
+                retrieve: [Retrieve::Keys, Retrieve::Values, Retrieve::Records][random.below(3) as usize],
+            },
+            4 => Operation::Count {
+                source: any_source(random),
+                range: any_range(random),
+            },
+            5 => Operation::Delete {
+                store: any_name(random),
+                range: any_range(random),
+            },
+            6 => Operation::Clear { store: any_name(random) },
+            7 => {
+                let cursor = pick(random, &seen.cursors);
+                seen.cursors.push(cursor);
+                Operation::OpenCursor {
+                    cursor,
+                    source: any_source(random),
+                    range: any_range(random),
+                    direction: any_direction(random),
+                    key_only: random.chance(2),
+                }
+            }
+            8 => Operation::IterateCursor {
+                cursor: pick(random, &seen.cursors),
+                key: any_optional_key(random),
+                primary_key: any_optional_key(random),
+                count: random.below(3) as u32,
+            },
+            9 => Operation::CreateObjectStore {
+                name: any_name(random),
+                key_path: if random.chance(2) { None } else { Some(any_key_path(random)) },
+                auto_increment: random.chance(2),
+            },
+            10 => Operation::DeleteObjectStore { name: any_name(random) },
+            11 => Operation::RenameObjectStore {
+                name: any_name(random),
+                new_name: any_name(random),
+            },
+            12 => Operation::CreateIndex {
+                store: any_name(random),
+                name: any_name(random),
+                key_path: any_key_path(random),
+                unique: random.chance(2),
+                multi_entry: random.chance(2),
+            },
+            13 => Operation::DeleteIndex {
+                store: any_name(random),
+                name: any_name(random),
+            },
+            14 => Operation::RenameIndex {
+                store: any_name(random),
+                name: any_name(random),
+                new_name: any_name(random),
+            },
+            15 => Operation::PopulateIndex {
+                store: any_name(random),
+                index: any_name(random),
+            },
+            _ => Operation::AddIndexKeys {
+                store: any_name(random),
+                index: any_name(random),
+                entries: (0..random.below(3))
+                    .map(|_| IndexKeyEntry {
+                        primary_key: any_key(random),
+                        keys: (0..random.below(3)).map(|_| any_key(random)).collect(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    fn any_request(random: &mut Random, seen: &mut Seen, next_request: &mut RequestId) -> Request {
+        let mut new_request = |random: &mut Random| {
+            if random.chance(5) {
+                return pick(random, &seen.requests);
+            }
+            *next_request += 1;
+            *next_request
+        };
+        let database = || ["db", "other"];
+        // Half of the requests are operations, the rest the protocol's other requests.
+        let kind = if random.chance(2) { 9 } else { random.below(9) };
+        match kind {
+            0 => Request::Open {
+                request: new_request(random),
+                name: name(database()[random.below(2) as usize]),
+                version: if random.chance(3) { None } else { Some(random.below(4)) },
+            },
+            1 => Request::DeleteDatabase {
+                request: new_request(random),
+                name: name(database()[random.below(2) as usize]),
+            },
+            2 => Request::Databases {
+                request: new_request(random),
+            },
+            3 => Request::Close {
+                connection: pick(random, &seen.connections),
+            },
+            4 => Request::VersionChangeHandled {
+                connection: pick(random, &seen.connections),
+            },
+            5 => Request::OpenHandled {
+                request: pick(random, &seen.requests),
+            },
+            6 => {
+                let transaction = if random.chance(3) {
+                    pick(random, &seen.transactions)
+                } else {
+                    100 + random.below(50)
+                };
+                seen.transactions.push(transaction);
+                Request::CreateTransaction {
+                    connection: pick(random, &seen.connections),
+                    transaction,
+                    scope: (0..random.below(3)).map(|_| any_name(random)).collect(),
+                    mode: any_mode(random),
+                    strict: random.chance(2),
+                }
+            }
+            7 => Request::Commit {
+                transaction: pick(random, &seen.transactions),
+            },
+            8 => Request::Abort {
+                transaction: pick(random, &seen.transactions),
+            },
+            _ => Request::Operation {
+                transaction: pick(random, &seen.transactions),
+                request: new_request(random),
+                operation: any_operation(random, seen),
+            },
+        }
+    }
+
+    fn run(seed: u64, steps: usize) {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut harness = Harness::new();
+        let mut clients = vec![harness.client(), harness.client()];
+        let mut seen = Seen::default();
+        // A database that the agent set up as it should, so that the requests reach its stores, indexes and records.
+        let (connection, upgrade) = harness.open(clients[0], "db", Some(1));
+        let upgrade = upgrade.expect("a new database is upgraded");
+        harness.create_store(clients[0], upgrade, "a", random.chance(2));
+        harness.create_store(clients[0], upgrade, "b", false);
+        let _ = harness.operation(
+            clients[0],
+            upgrade,
+            Operation::CreateIndex {
+                store: name("a"),
+                name: name("b"),
+                key_path: KeyPath::String(name("k")),
+                unique: random.chance(2),
+                multi_entry: random.chance(2),
+            },
+        );
+        for key in 0..4 {
+            let _ = harness.put(clients[0], upgrade, "a", Some(number(key as f64)), b"value");
+            let _ = harness.put(clients[0], upgrade, "b", Some(number(key as f64)), b"value");
+        }
+        seen.learn(&harness.commit(clients[0], upgrade));
+        seen.connections.push(connection);
+        seen.transactions.push(upgrade);
+        let mut next_request = 1000;
+        for _ in 0..steps {
+            if random.chance(40) {
+                let index = random.below(clients.len() as u64) as usize;
+                harness.backend.disconnect_client(clients[index]);
+                clients[index] = harness.client();
+            }
+            let client = clients[random.below(clients.len() as u64) as usize];
+            let request = any_request(&mut random, &mut seen, &mut next_request);
+            // The request travels encoded, as it does between the processes.
+            let mut encoder = libipc_rust::wire::Encoder::new();
+            encoder.encode(&request).expect("a request encodes");
+            let (bytes, _) = encoder.finish();
+            let decoded = libipc_rust::wire::Decoder::new(&bytes, Vec::new())
+                .decode::<Request>()
+                .expect("an encoded request decodes");
+            harness.backend.handle(client, decoded);
+            let events = harness.events();
+            seen.learn(&events);
+        }
+    }
+
+    #[test]
+    fn the_backend_turns_away_requests_out_of_protocol_without_panicking() {
+        for seed in 0..3000 {
+            let result = std::panic::catch_unwind(|| run(seed, 400));
+            assert!(result.is_ok(), "seed {seed} made the backend panic");
+        }
+    }
+}
