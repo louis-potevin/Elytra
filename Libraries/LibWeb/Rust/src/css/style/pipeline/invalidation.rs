@@ -852,7 +852,7 @@ impl ReadPositions {
 }
 
 /// What a chain of a selector leads on to where that is no compound of its rule's.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ChainEnd {
     /// The element and its descendants.
     Subtree,
@@ -1972,6 +1972,9 @@ impl InvalidationPart {
     }
 }
 
+/// A selector, told from every other one of the process (see [`Selector::identity`]).
+type SelectorIdentity = (crate::css::selector_arena::SelectorArenaSerial, ComponentOffset);
+
 /// What adding entries to a part takes beside what the part holds, for one extension.
 struct PartBuilder<'a> {
     part: &'a mut InvalidationPart,
@@ -2000,6 +2003,13 @@ struct PartBuilder<'a> {
     names: AcquiredNames,
     /// The entry whose selector is being collected.
     collecting: u32,
+    /// The nested selectors collected for the entry, with what they were collected under. A nested
+    /// rule's `&` stands for each selector of its parent rule, whose own `&` stands for each of the
+    /// grandparent's, so that the same selectors are reached along many paths: collecting what one
+    /// adds again adds nothing, and doing so on each path takes exponential time in the depth.
+    collected_nested: HashSet<(SelectorIdentity, Dependency, bool, Option<u16>, Option<ChainEnd>)>,
+    /// The selectors nested in a `:has()` argument collected for the entry, with their query.
+    collected_arguments: HashSet<(SelectorIdentity, (u32, bool), bool)>,
 }
 
 impl<'a> PartBuilder<'a> {
@@ -2017,6 +2027,8 @@ impl<'a> PartBuilder<'a> {
             touched: Vec::new(),
             names: AcquiredNames::default(),
             collecting: 0,
+            collected_nested: HashSet::default(),
+            collected_arguments: HashSet::default(),
         }
     }
 
@@ -2029,6 +2041,8 @@ impl<'a> PartBuilder<'a> {
         } = collected;
         self.collecting = entry;
         self.interned.clear();
+        self.collected_nested.clear();
+        self.collected_arguments.clear();
         let scoped = selector.scope().is_some();
         let selector_ref = selectors.selector_ref_at(selector.selector.offset());
         self.collecting_entry_selector = Some(in_space);
@@ -2043,6 +2057,7 @@ impl<'a> PartBuilder<'a> {
                 self.collect_bound(entry, bound, u16::try_from(place).expect("scope bound space exhausted"));
             }
             self.interned.clear();
+            self.collected_nested.clear();
         }
         self.collecting_selector = Some((selector_ref, scoped));
         if let Some(trigger) = self.lone_trigger(selector) {
@@ -2059,6 +2074,7 @@ impl<'a> PartBuilder<'a> {
     /// Collect `bound`, a root or limit of the `@scope` levels of `entry`, at `place` among them.
     fn collect_bound(&mut self, entry: u32, bound: &crate::css::selector::SelectorRef, place: u16) {
         self.interned.clear();
+        self.collected_nested.clear();
         self.collecting_selector = Some((bound.clone(), true));
         self.collecting_bound = Some(place);
         self.collecting_end = Some(ChainEnd::Subtree);
@@ -2419,6 +2435,17 @@ impl<'a> PartBuilder<'a> {
     /// NB: A selector nested in `:is()` or `:not()` continues with the dependency of the compound
     ///     it is nested in.
     fn collect_nested(&mut self, entry: u32, selector: Selector<'_>, collecting: Collecting) {
+        // NB: The rest of `collecting` follows from the compound its dependency names.
+        let key = (
+            selector.identity(),
+            collecting.dependency,
+            collecting.follows_siblings,
+            self.collecting_bound,
+            self.collecting_end,
+        );
+        if !self.collected_nested.insert(key) {
+            return;
+        }
         match selector.left() {
             None => self.collect_compound(entry, selector.first_compound().simple_selectors, collecting),
             Some(_) => self.collect_chain(entry, selector, collecting.follows_siblings),
@@ -2429,6 +2456,11 @@ impl<'a> PartBuilder<'a> {
     /// says whether it is a selector nested in the argument, and the second half of `query`
     /// whether it is of a compound such a selector leads to from its subject.
     fn collect_argument(&mut self, argument: Selector<'_>, query: (u32, bool), nested: bool) {
+        // What an argument notes is the same each time it is reached, which a nested rule's `&`
+        // does along many paths.
+        if !self.collected_arguments.insert((argument.identity(), query, nested)) {
+            return;
+        }
         let mut compound = argument;
         let mut current_query = query;
         loop {

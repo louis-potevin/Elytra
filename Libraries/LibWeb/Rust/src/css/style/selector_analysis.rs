@@ -102,6 +102,17 @@ fn names_the_host(compound: &CompoundRef<'_>) -> bool {
 /// of the elements and their ancestors beyond that key, such as siblings and tree position, it has to
 /// be evaluated for.
 fn revalidates(selector: Selector<'_>) -> bool {
+    revalidates_unless_read(selector, &mut HashSet::default())
+}
+
+/// Whether `selector` revalidates, where it does not if `read` holds it: a selector read already answered no, or the
+/// answer would have been given. A nested rule's `&` stands for each selector of its parent rule, whose own `&`
+/// stands for each of the grandparent's, so that the same selectors are reached along many paths: reading each again
+/// would take exponential time in the depth.
+fn revalidates_unless_read(selector: Selector<'_>, read: &mut HashSet<SelectorIdentity>) -> bool {
+    if !read.insert(selector.identity()) {
+        return false;
+    }
     let mut compound = Some(subject_compound(selector));
     while let Some(current) = compound {
         if current.is_relative_anchor() {
@@ -111,7 +122,7 @@ fn revalidates(selector: Selector<'_>) -> bool {
             .first_compound()
             .simple_selectors
             .iter()
-            .any(|simple| simple_revalidates(&simple))
+            .any(|simple| simple_revalidates(&simple, read))
         {
             return true;
         }
@@ -134,8 +145,8 @@ pub(super) fn type_attribute_name() -> StyleAtomID {
         .atom()
 }
 
-fn simple_revalidates(simple: &SimpleSelector<'_>) -> bool {
-    let any = |list: SelectorListView<'_>| list.iter().any(revalidates);
+fn simple_revalidates(simple: &SimpleSelector<'_>, read: &mut HashSet<SelectorIdentity>) -> bool {
+    let mut any = |list: SelectorListView<'_>| list.iter().any(|selector| revalidates_unless_read(selector, read));
     match simple {
         SimpleSelector::Universal(_)
         | SimpleSelector::TagName(_)
@@ -170,6 +181,20 @@ fn simple_revalidates(simple: &SimpleSelector<'_>) -> bool {
 /// Collect the ids and classes tested by a selector that does not revalidate, including the
 /// lowercase forms elements carry in quirks mode.
 pub(super) fn collect_tested_names(selector: Selector<'_>, names: &mut HashSet<DispatchKey>) {
+    collect_tested_names_once(selector, names, &mut HashSet::default());
+}
+
+/// NB: A nested rule's `&` stands for each selector of its parent rule, whose own `&` stands for each of the
+///     grandparent's: a selector `collected` holds already is not read again, or reading it would take exponential
+///     time in the depth.
+fn collect_tested_names_once(
+    selector: Selector<'_>,
+    names: &mut HashSet<DispatchKey>,
+    collected: &mut HashSet<SelectorIdentity>,
+) {
+    if !collected.insert(selector.identity()) {
+        return;
+    }
     for current in subject_compound(selector).compounds() {
         for simple in current.simple_selectors.iter() {
             let simple = &simple;
@@ -184,12 +209,12 @@ pub(super) fn collect_tested_names(selector: Selector<'_>, names: &mut HashSet<D
                     ) =>
                 {
                     for selector in pseudo_class.argument_selector_list {
-                        collect_tested_names(selector, names);
+                        collect_tested_names_once(selector, names, collected);
                     }
                 }
                 SimpleSelector::Nesting(Nesting::Rule(parent)) => {
                     for selector in *parent {
-                        collect_tested_names(selector, names);
+                        collect_tested_names_once(selector, names, collected);
                     }
                 }
                 _ => {}
@@ -333,6 +358,12 @@ pub(in crate::css::style) struct SelectorSummary {
     pub(super) relational_arrival_keys: Vec<DispatchKey>,
 }
 
+/// A selector, told from every other one of the process (see [`Selector::identity`]).
+type SelectorIdentity = (crate::css::selector_arena::SelectorArenaSerial, crate::css::selector_arena::ComponentOffset);
+
+/// The selectors a [`SelectorSummary`] took in, with whether inside a `:has()` argument.
+type AddedSelectors = HashSet<(SelectorIdentity, bool)>;
+
 /// What the selectors of a document's engine ask, as its host last learned it (see [`SelectorSummary`]). Only the
 /// selectors the engine publishes add to what they ask. A sweep of the engine's atoms only takes names away, so what
 /// the host learned holds at least what they ask until it learns again.
@@ -367,30 +398,37 @@ impl SelectorSummary {
     /// The summary of the selectors of `list`, inside the `@scope` levels `scope`.
     pub(super) fn of(list: SelectorListView<'_>, scope: Option<&super::bridge::BoundScopeChain>) -> Self {
         let mut summary = Self::default();
+        let mut added = HashSet::default();
         for selector in list {
-            summary.add_selector(selector, false);
+            summary.add_selector(selector, false, &mut added);
         }
         for bound in scope
             .into_iter()
             .flat_map(|scope| scope.roots.iter().chain(&scope.limits))
         {
             let selector = bound.view();
-            summary.add_selector(selector, false);
+            summary.add_selector(selector, false, &mut added);
         }
         summary
     }
 
-    fn add_selector(&mut self, selector: Selector<'_>, in_argument: bool) {
+    /// Add what `selector` asks, unless `added` holds it already. A nested rule's `&` stands for each selector of its
+    /// parent rule, whose own `&` stands for each of the grandparent's, so that the same selectors are reached along
+    /// many paths: adding one again adds nothing, and doing so on each path takes exponential time in the depth.
+    fn add_selector(&mut self, selector: Selector<'_>, in_argument: bool, added: &mut AddedSelectors) {
+        if !added.insert((selector.identity(), in_argument)) {
+            return;
+        }
         for current in selector.compounds() {
             for simple in current.simple_selectors.iter() {
-                self.add_simple(&simple, selector.namespaces(), in_argument);
+                self.add_simple(&simple, selector.namespaces(), in_argument, added);
             }
         }
     }
 
-    fn add_list(&mut self, list: SelectorListView<'_>, in_argument: bool) {
+    fn add_list(&mut self, list: SelectorListView<'_>, in_argument: bool, added: &mut AddedSelectors) {
         for selector in list {
-            self.add_selector(selector, in_argument);
+            self.add_selector(selector, in_argument, added);
         }
     }
 
@@ -400,7 +438,13 @@ impl SelectorSummary {
         }
     }
 
-    fn add_simple(&mut self, simple: &SimpleSelector<'_>, namespaces: SheetNamespaces<'_>, in_argument: bool) {
+    fn add_simple(
+        &mut self,
+        simple: &SimpleSelector<'_>,
+        namespaces: SheetNamespaces<'_>,
+        in_argument: bool,
+        added: &mut AddedSelectors,
+    ) {
         let atoms = super::process_atoms();
         let forms = |name: StyleAtomID, lowercase: bool| -> SmallVec<[StyleAtomID; 2]> {
             match lowercase {
@@ -465,7 +509,7 @@ impl SelectorSummary {
             SimpleSelector::PseudoClass(pseudo_class) => {
                 let list = pseudo_class.argument_selector_list;
                 match pseudo_class.pseudo_class {
-                    PseudoClassType::Has => self.add_list(list, true),
+                    PseudoClassType::Has => self.add_list(list, true, added),
                     PseudoClassType::State if !pseudo_class.identifier_identity.is_none() => {
                         self.arrival_key(in_argument, DispatchKey::CustomState(pseudo_class.identifier_identity));
                     }
@@ -494,12 +538,12 @@ impl SelectorSummary {
                         if reads_position(pseudo_class) {
                             self.arrival_key(in_argument, DispatchKey::Structural);
                         }
-                        self.add_list(list, in_argument);
+                        self.add_list(list, in_argument, added);
                     }
                 }
             }
             SimpleSelector::PseudoElement(pseudo_element) => match pseudo_element.value {
-                PseudoElementValue::CompoundSelector(argument) => self.add_selector(argument, in_argument),
+                PseudoElementValue::CompoundSelector(argument) => self.add_selector(argument, in_argument, added),
                 _ if pseudo_element.pseudo_element == PseudoElementType::Part => {
                     for &part in pseudo_element.identifier_identities {
                         self.arrival_key(in_argument, DispatchKey::Part(part));
@@ -507,7 +551,7 @@ impl SelectorSummary {
                 }
                 _ => {}
             },
-            SimpleSelector::Nesting(Nesting::Rule(parent)) => self.add_list(*parent, in_argument),
+            SimpleSelector::Nesting(Nesting::Rule(parent)) => self.add_list(*parent, in_argument, added),
             SimpleSelector::Nesting(_) => self.arrival_key(in_argument, DispatchKey::Structural),
             SimpleSelector::Invalid(_) => {}
         }

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<!-- Each nested rule's `&` names every selector of its parent rule, so that the selectors one names are reached along
+     exponentially many paths in the depth. Reading them must not take as long. -->
+<style id="sheet"></style>
+<script>
+    let css = "";
+    for (let depth = 0; depth < 40; ++depth)
+        css += ".a, .b:is(.c, :has(> .d)), :not(&) .e { & + .f, :nth-child(2 of &) { ";
+    document.getElementById("sheet").textContent = css + "color: red";
+    document.getElementById("sheet").sheet.cssRules.length;
+    getComputedStyle(document.body).color;
+</script>

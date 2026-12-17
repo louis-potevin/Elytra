@@ -1734,15 +1734,30 @@ pub(crate) fn reads_the_scope_root(simple: &SimpleSelector<'_>) -> bool {
 
 /// Whether `simple`, or a simple selector of a list it takes, is one `wanted` holds for.
 pub(crate) fn mentions(simple: &SimpleSelector<'_>, wanted: &impl Fn(&SimpleSelector<'_>) -> bool) -> bool {
+    mentions_unless_read(simple, wanted, &mut super::HashSet::default())
+}
+
+/// Whether `simple` mentions what `wanted` holds for, where the selectors `read` holds do not: a selector read
+/// already answered no, or the answer would have been given. A nested rule's `&` stands for each selector of its
+/// parent rule, whose own `&` stands for each of the grandparent's, so that the same selectors are reached along many
+/// paths: reading each again would take exponential time in the depth.
+fn mentions_unless_read(
+    simple: &SimpleSelector<'_>,
+    wanted: &impl Fn(&SimpleSelector<'_>) -> bool,
+    read: &mut super::HashSet<(crate::css::selector_arena::SelectorArenaSerial, crate::css::selector_arena::ComponentOffset)>,
+) -> bool {
     if wanted(simple) {
         return true;
     }
-    let in_selector = |selector: Selector<'_>| {
-        selector
-            .compounds()
-            .any(|compound| compound.simple_selectors.iter().any(|simple| mentions(&simple, wanted)))
-    };
-    simple.nested().any(in_selector)
+    simple.nested().any(|selector| {
+        read.insert(selector.identity())
+            && selector.compounds().any(|compound| {
+                compound
+                    .simple_selectors
+                    .iter()
+                    .any(|simple| mentions_unless_read(&simple, wanted, read))
+            })
+    })
 }
 
 /// What matching in a document needs to know of it.

@@ -1254,6 +1254,17 @@ impl<'a> Selector<'a> {
     /// pseudo-class, pseudo-element or `&` whose list holds `nested`, or none where none does.
     #[must_use]
     pub(crate) fn compound_owning(self, nested: Self) -> Option<Self> {
+        self.compound_owning_unless_read(nested, &mut std::collections::HashSet::new())
+    }
+
+    /// The compound owning `nested`, as [`Self::compound_owning`] says, where none of the selectors `read` holds owns
+    /// it: a selector read already found none, or the search would have ended. A nested rule's `&` stands for each
+    /// selector of its parent rule, whose own `&` stands for each of the grandparent's, so that the same selectors are
+    /// reached along many paths: reading each again would take exponential time in the depth.
+    fn compound_owning_unless_read(self, nested: Self, read: &mut std::collections::HashSet<ComponentOffset>) -> Option<Self> {
+        if !read.insert(self.at) {
+            return None;
+        }
         for (start, end, _) in self.compound_ranges() {
             for index in start..end {
                 if self.arena.components[index].bits.kind() == ComponentKind::RelativeAnchor {
@@ -1263,7 +1274,7 @@ impl<'a> Selector<'a> {
                     if selector.at == nested.at {
                         return Some(self.at_compound(ComponentOffset(index_u32(start))));
                     }
-                    if let Some(found) = selector.compound_owning(nested) {
+                    if let Some(found) = selector.compound_owning_unless_read(nested, read) {
                         return Some(found);
                     }
                 }
@@ -1391,9 +1402,31 @@ impl<'a> Selector<'a> {
     ///     other `&` adds nothing. https://drafts.csswg.org/css-nesting/#nest-selector
     #[must_use]
     pub fn specificity(self) -> Specificity {
-        let greatest = |selectors: SelectorListView<'_>| -> Specificity {
-            selectors.iter().map(Selector::specificity).max().unwrap_or_default()
-        };
+        self.specificity_knowing(&mut std::collections::HashMap::new())
+    }
+
+    /// The specificity of the selector, where `known` holds that of the selectors nested in it that were read
+    /// already. A nested rule's `&` stands for each selector of its parent rule, whose own `&` stands for each of the
+    /// grandparent's, so that the same selectors are reached along many paths: reading each again would take
+    /// exponential time in the depth.
+    fn specificity_knowing(self, known: &mut std::collections::HashMap<ComponentOffset, Specificity>) -> Specificity {
+        fn greatest(
+            selectors: SelectorListView<'_>,
+            known: &mut std::collections::HashMap<ComponentOffset, Specificity>,
+        ) -> Specificity {
+            selectors
+                .iter()
+                .map(|selector| match known.get(&selector.at) {
+                    Some(&specificity) => specificity,
+                    None => {
+                        let specificity = selector.specificity_knowing(known);
+                        known.insert(selector.at, specificity);
+                        specificity
+                    }
+                })
+                .max()
+                .unwrap_or_default()
+        }
         let class = Specificity {
             classes: 1,
             ..Specificity::default()
@@ -1414,10 +1447,10 @@ impl<'a> Selector<'a> {
                     },
                     SimpleSelector::PseudoClass(pseudo_class) => match pseudo_class.pseudo_class {
                         PseudoClassType::Has | PseudoClassType::Is | PseudoClassType::Not => {
-                            greatest(pseudo_class.argument_selector_list)
+                            greatest(pseudo_class.argument_selector_list, known)
                         }
                         PseudoClassType::NthChild | PseudoClassType::NthLastChild | PseudoClassType::Host => {
-                            class.saturating_add(greatest(pseudo_class.argument_selector_list))
+                            class.saturating_add(greatest(pseudo_class.argument_selector_list, known))
                         }
                         PseudoClassType::Where => Specificity::default(),
                         _ => class,
@@ -1445,13 +1478,13 @@ impl<'a> Selector<'a> {
                                 PseudoElementValue::CompoundSelector(argument)
                                     if pseudo_element.pseudo_element == PseudoElementType::Slotted =>
                                 {
-                                    pseudo_specificity.saturating_add(argument.specificity())
+                                    pseudo_specificity.saturating_add(argument.specificity_knowing(known))
                                 }
                                 _ => pseudo_specificity,
                             }
                         }
                     }
-                    SimpleSelector::Nesting(Nesting::Rule(parent)) => greatest(*parent),
+                    SimpleSelector::Nesting(Nesting::Rule(parent)) => greatest(*parent, known),
                     SimpleSelector::Nesting(_) => Specificity::default(),
                     SimpleSelector::Universal(_) | SimpleSelector::Invalid(_) => Specificity::default(),
                 };
@@ -2420,22 +2453,36 @@ impl SelectorArena {
 
     /// Write what matching asks of each selector as a whole on its first component, once, as the arena freezes.
     fn mark_selector_facts(&mut self) {
-        fn names_the_scope(selector: Selector<'_>) -> bool {
-            fn simple(simple: &SimpleSelector<'_>) -> bool {
+        // NB: A nested rule's `&` stands for each selector of its parent rule, whose own `&` stands for each of the
+        //     grandparent's: what is known of a selector is kept, or reading it would take exponential time in the
+        //     depth.
+        fn names_the_scope(selector: Selector<'_>, known: &mut std::collections::HashMap<ComponentOffset, bool>) -> bool {
+            fn simple(simple: &SimpleSelector<'_>, known: &mut std::collections::HashMap<ComponentOffset, bool>) -> bool {
                 match simple {
                     SimpleSelector::PseudoClass(pseudo_class) => {
                         pseudo_class.pseudo_class == PseudoClassType::Scope
-                            || pseudo_class.argument_selector_list.iter().any(names_the_scope)
+                            || pseudo_class
+                                .argument_selector_list
+                                .iter()
+                                .any(|selector| names_the_scope(selector, known))
                     }
                     SimpleSelector::Nesting(Nesting::Scope) => true,
-                    SimpleSelector::Nesting(Nesting::Rule(parent)) => parent.iter().any(names_the_scope),
+                    SimpleSelector::Nesting(Nesting::Rule(parent)) => {
+                        parent.iter().any(|selector| names_the_scope(selector, known))
+                    }
                     _ => false,
                 }
             }
-            selector
+            if let Some(&names) = known.get(&selector.at) {
+                return names;
+            }
+            let names = selector
                 .compounds()
-                .any(|compound| compound.simple_selectors.iter().any(|candidate| simple(&candidate)))
+                .any(|compound| compound.simple_selectors.iter().any(|candidate| simple(&candidate, known)));
+            known.insert(selector.at, names);
+            names
         }
+        let mut known_to_name_the_scope = std::collections::HashMap::new();
         let escapes_its_namespace = |selector: Selector<'_>| {
             selector.compounds().any(|compound| {
                 compound.simple_selectors.iter().any(|simple| {
@@ -2481,7 +2528,8 @@ impl SelectorArena {
                     _ => {}
                 }
             }
-            let flags = (u32::from(may_name_the_scope && names_the_scope(selector)) * NAMES_THE_SCOPE)
+            let flags = (u32::from(may_name_the_scope && names_the_scope(selector, &mut known_to_name_the_scope))
+                * NAMES_THE_SCOPE)
                 | (u32::from(may_escape_its_namespace && escapes_its_namespace(selector)) * ESCAPES_ITS_NAMESPACE)
                 | (u32::from(describes_its_subject) * DESCRIBES_ITS_SUBJECT);
             if flags != 0 {
