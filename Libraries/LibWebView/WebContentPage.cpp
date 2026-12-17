@@ -1032,7 +1032,16 @@ void WebContentPage::did_request_set_opener_of_navigable(Web::HTML::CrossProcess
     // window.open() on a navigable another process hosts sets the opener of its active browsing context there, to that
     // of a navigable the requesting process hosts. The request comes through the page holding the target's tab, which
     // is not the opener's when the two are different tabs.
-    if (!client().hosted_navigable(opener_navigable_id).has_value())
+    auto opener = client().hosted_navigable(opener_navigable_id);
+    if (!opener.has_value())
+        return;
+
+    // https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable
+    // NB: window.open() only finds an existing navigable that the source is familiar with. The requesting process found
+    //     it so, and the UI process checks it again with the state it holds, so that a process cannot make itself the
+    //     opener of any navigable of a tab it is in.
+    auto target = traversable().find(navigable_id);
+    if (!target.has_value() || !opener->is_familiar_with(*target))
         return;
 
     auto endpoint = endpoint_hosting_navigable_represented_by(navigable_id);
